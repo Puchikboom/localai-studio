@@ -8,6 +8,8 @@ machine, with no cloud calls**.
 > Independent project by **Daniela Frías** — Software & AI Engineering Lab.
 > See [`../../ROADMAP.md`](../../ROADMAP.md) and [`../../HARDWARE.md`](../../HARDWARE.md).
 
+**Repository:** <https://github.com/Puchikboom/localai-studio>
+
 ![LocalAI Studio — chat with Markdown](docs/screenshot-chat.png)
 
 ## Highlights

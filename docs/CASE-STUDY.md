@@ -76,3 +76,7 @@ sirve en una laptop de 4 GB y en un PC de 12 GB.
 - Comparación con métricas agregadas y exportación de resultados.
 - Pruebas E2E adicionales sobre el flujo de comparación con 2 modelos reales.
 - Enlazar con **ModelBench** (evaluación sistemática de modelos).
+
+## Enlace
+
+Repositorio público: <https://github.com/Puchikboom/localai-studio>

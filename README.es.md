@@ -8,6 +8,8 @@ conserva el historial en SQLite, compara modelos y mide latencia y rendimiento �
 > Proyecto independiente de **Daniela Frías** — Software & AI Engineering Lab.
 > Ver [`../../ROADMAP.md`](../../ROADMAP.md) y [`../../HARDWARE.md`](../../HARDWARE.md).
 
+**Repositorio:** <https://github.com/Puchikboom/localai-studio>
+
 ![LocalAI Studio — chat con Markdown](docs/screenshot-chat.png)
 
 ## Puntos destacados
