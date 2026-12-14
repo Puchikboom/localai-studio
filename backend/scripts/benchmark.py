@@ -24,6 +24,7 @@ import re
 import shutil
 import subprocess
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 import httpx
@@ -38,7 +39,7 @@ class Check:
     """A deterministic quality check returning a score in [0, 1] and a note."""
 
     name: str
-    fn: "callable"
+    fn: Callable[[str], tuple[float, str]]
 
 
 @dataclass
@@ -125,7 +126,11 @@ TASKS: list[Task] = [
             "Write a Python function `is_prime(n)` that returns True if n is prime. "
             "Reply with a single ```python code block only."
         ),
-        checks=[Check("fence", _has_code_fence), Check("def", _has_def_is_prime), Check("return", _has_return)],
+        checks=[
+            Check("fence", _has_code_fence),
+            Check("def", _has_def_is_prime),
+            Check("return", _has_return),
+        ],
     ),
     Task(
         id="instruction_3lines",
@@ -184,7 +189,11 @@ def gpu_used_mb() -> int | None:
 
 def unload(model: str) -> None:
     try:
-        httpx.post(f"{OLLAMA}/api/generate", json={"model": model, "keep_alive": 0, "prompt": ""}, timeout=30)
+        httpx.post(
+            f"{OLLAMA}/api/generate",
+            json={"model": model, "keep_alive": 0, "prompt": ""},
+            timeout=30,
+        )
     except httpx.HTTPError:
         pass
 
@@ -228,20 +237,33 @@ def model_size_gb(model: str) -> float | None:
     return None
 
 
+def model_vram_mb(model: str) -> int | None:
+    """VRAM actually used by the loaded model, from Ollama's /api/ps."""
+    try:
+        loaded = httpx.get(f"{OLLAMA}/api/ps", timeout=15).json().get("models", [])
+    except httpx.HTTPError:
+        return None
+    for m in loaded:
+        if m.get("name") == model or m.get("model") == model:
+            vram = m.get("size_vram")
+            return int(vram / 1e6) if vram else None
+    return None
+
+
 # ---- runner ----------------------------------------------------------------
 
 def run(models: list[str]) -> str:
     results: dict[str, dict] = {}
     for model in models:
         print(f"\n=== {model} ===", flush=True)
-        base_vram = gpu_used_mb()
         rows = []
-        for task in TASKS:
+        vram_mb = None
+        for i, task in enumerate(TASKS):
             try:
                 content, metrics, wall_ms = chat(model, task.prompt)
                 score, notes = task.score(content)
-                vram = gpu_used_mb()
-                vram_peak = (vram - base_vram) if (vram is not None and base_vram is not None) else None
+                if i == 0:
+                    vram_mb = model_vram_mb(model)
                 rows.append(
                     {
                         "task": task,
@@ -250,7 +272,6 @@ def run(models: list[str]) -> str:
                         "wall_ms": round(wall_ms, 1),
                         "score": score,
                         "notes": notes,
-                        "vram_delta_mb": vram_peak,
                     }
                 )
                 print(
@@ -259,44 +280,105 @@ def run(models: list[str]) -> str:
                     flush=True,
                 )
             except httpx.HTTPError as exc:
-                rows.append({"task": task, "content": f"ERROR: {exc}", "metrics": {}, "wall_ms": 0, "score": 0.0, "notes": ["error"], "vram_delta_mb": None})
+                rows.append(
+                    {"task": task, "content": f"ERROR: {exc}", "metrics": {}, "wall_ms": 0,
+                     "score": 0.0, "notes": ["error"]}
+                )
                 print(f"  {task.id:18} ERROR {exc}", flush=True)
+        if vram_mb is None:
+            vram_mb = model_vram_mb(model)
         unload(model)
-        results[model] = {"rows": rows, "size_gb": model_size_gb(model)}
+        results[model] = {"rows": rows, "size_gb": model_size_gb(model), "vram_mb": vram_mb}
     return render(models, results)
+
+
+METHODOLOGY = [
+    "## Metodología",
+    "",
+    "- Ejecución **secuencial**: cada modelo se descarga (`keep_alive=0`) antes del siguiente.",
+    "- Mismos parámetros para ambos: `think=false`, `temperature=0.2`, `top_p=0.9`, "
+    "`num_ctx=4096`.",
+    "- Métricas tomadas de los tiempos propios de Ollama (`eval_count` / `eval_duration`).",
+    "- VRAM del modelo leída de `/api/ps` (`size_vram`) con el modelo cargado.",
+    "- **Calidad determinista** (sin juez LLM): cada tarea define comprobaciones verificables:",
+    "  - `code_python`: bloque de código + `def is_prime(` + `return`.",
+    "  - `instruction_3lines`: exactamente 3 líneas y sin dígitos.",
+    "  - `spanish` / `english`: marcadores léxicos del idioma pedido.",
+    "  - `json_output`: JSON válido con las claves `name` y `age`.",
+    "  - `math`: contiene el resultado correcto (`391`).",
+    "- Puntuación = media de las comprobaciones de la tarea (0–1).",
+    "",
+]
 
 
 def render(models: list[str], results: dict) -> str:
     out = ["# Comparación de modelos — LocalAI Studio", ""]
-    out.append(f"Fecha: {time.strftime('%Y-%m-%d %H:%M')} · tarea secuencial, `think=false`, "
-               f"temperature={OPTIONS['temperature']}, num_ctx={OPTIONS['num_ctx']}.")
+    out.append(
+        f"Fecha: {time.strftime('%Y-%m-%d %H:%M')} · NVIDIA GTX 1650 (4 GB) · "
+        "generado por `backend/scripts/benchmark.py`."
+    )
     out.append("")
+    out.extend(METHODOLOGY)
+
     out.append("## Puntuación media por modelo")
     out.append("")
-    out.append("| Modelo | Tamaño (GB) | Calidad media | Latencia media (ms) | tok/s medio |")
-    out.append("|---|---|---|---|---|")
+    out.append(
+        "| Modelo | Tamaño (GB) | VRAM (MB) | Calidad media | Latencia media (ms) | "
+        "tok/s medio |"
+    )
+    out.append("|---|---|---|---|---|---|")
     for m in models:
         rows = results[m]["rows"]
         q = sum(r["score"] for r in rows) / len(rows)
         lat = sum(r["metrics"].get("total_ms", 0) for r in rows) / len(rows)
         tps = [r["metrics"].get("tok_s") for r in rows if r["metrics"].get("tok_s")]
-        out.append(f"| `{m}` | {results[m]['size_gb']} | {q:.2f} | {lat:.0f} | "
-                   f"{(sum(tps)/len(tps)):.2f} |" if tps else
-                   f"| `{m}` | {results[m]['size_gb']} | {q:.2f} | {lat:.0f} | n/a |")
+        tps_txt = f"{(sum(tps) / len(tps)):.2f}" if tps else "n/a"
+        out.append(
+            f"| `{m}` | {results[m]['size_gb']} | {results[m]['vram_mb'] or '-'} | "
+            f"{q:.2f} | {lat:.0f} | {tps_txt} |"
+        )
     out.append("")
+
+    # Interpretation (computed, not asserted).
+    if len(models) == 2:
+        a, b = models
+        qa = sum(r["score"] for r in results[a]["rows"]) / len(results[a]["rows"])
+        qb = sum(r["score"] for r in results[b]["rows"]) / len(results[b]["rows"])
+        ta = [r["metrics"].get("tok_s") for r in results[a]["rows"] if r["metrics"].get("tok_s")]
+        tb = [r["metrics"].get("tok_s") for r in results[b]["rows"] if r["metrics"].get("tok_s")]
+        out.append("## Lectura")
+        out.append("")
+        out.append(
+            f"- Calidad: `{a}` {qa:.2f} vs `{b}` {qb:.2f} — "
+            + ("empate en este conjunto de tareas." if abs(qa - qb) < 0.05
+               else f"diferencia de {abs(qa - qb):.2f} puntos.")
+        )
+        if ta and tb:
+            faster = a if sum(ta) / len(ta) > sum(tb) / len(tb) else b
+            hi = max(sum(ta) / len(ta), sum(tb) / len(tb))
+            lo = min(sum(ta) / len(ta), sum(tb) / len(tb))
+            out.append(f"- Velocidad: `{faster}` es ~{hi / lo:.1f}× más rápido en tokens/s.")
+        out.append(
+            "- Interpretación honesta: este conjunto es pequeño y la calidad puede variar "
+            "entre ejecuciones (se observó una tarea de instrucciones resuelta de forma "
+            "distinta en una segunda pasada). "
+            "La elección depende de velocidad/VRAM (modelo pequeño) frente a calidad en "
+            "tareas más complejas, que este conjunto no cubre."
+        )
+        out.append("")
+
     out.append("## Detalle por tarea")
     out.append("")
     for m in models:
         out.append(f"### `{m}`")
         out.append("")
-        out.append("| Tarea | Categoría | Calidad | tok | tok/s | ms | VRAM (MB) | Notas |")
-        out.append("|---|---|---|---|---|---|---|---|")
+        out.append("| Tarea | Categoría | Calidad | tok | tok/s | ms | Notas |")
+        out.append("|---|---|---|---|---|---|---|")
         for r in results[m]["rows"]:
             mt = r["metrics"]
             out.append(
                 f"| {r['task'].id} | {r['task'].category} | {r['score']:.2f} | "
                 f"{mt.get('tokens','-')} | {mt.get('tok_s','-')} | {mt.get('total_ms','-')} | "
-                f"{r['vram_delta_mb'] if r['vram_delta_mb'] is not None else '-'} | "
                 f"{', '.join(r['notes']) or '-'} |"
             )
         out.append("")

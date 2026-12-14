@@ -48,7 +48,7 @@ Navegador ──▶ Vite (5173) ──proxy /api──▶ FastAPI (8077) ──�
 
 - El backend escucha **solo en 127.0.0.1** y nunca se expone públicamente.
 - Cada conversación apunta a un servidor (local o remoto de confianza).
-- Detalle: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) · API: [`docs/API.md`](docs/API.md).
+- Detalle: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) · API: [`docs/API.md`](docs/API.md) · Comparación de modelos: [`docs/COMPARISONS.md`](docs/COMPARISONS.md).
 
 ## Requisitos
 

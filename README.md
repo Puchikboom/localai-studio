@@ -48,7 +48,7 @@ Browser ──▶ Vite (5173) ──proxy /api──▶ FastAPI (8077) ──▶
 
 - The backend binds to **127.0.0.1 only** and is never exposed publicly.
 - Each conversation targets a server (local or a trusted remote).
-- Full details: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) · API: [`docs/API.md`](docs/API.md).
+- Full details: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) · API: [`docs/API.md`](docs/API.md) · Model comparison: [`docs/COMPARISONS.md`](docs/COMPARISONS.md).
 
 ## Requirements
 

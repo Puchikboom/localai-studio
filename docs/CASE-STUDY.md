@@ -68,6 +68,11 @@ sirve en una laptop de 4 GB y en un PC de 12 GB.
   - Respuesta directa (`think: false`): **~30 tok/s**, latencia sub-segundo.
   - Con razonamiento: **~14 tok/s**, con traza de pensamiento persistida.
   - Comparación secuencial: 2 ejecuciones con descarga entre ellas (~8–9 s c/u).
+- **Comparación Qwen vs Llama** (`docs/COMPARISONS.md`, 6 tareas deterministas):
+  - `llama3.2:3b` (2.0 GB): **~69 tok/s** medio, calidad 1.00.
+  - `qwen3.5:4b` (3.3 GB): **~16 tok/s** medio, calidad 1.00.
+  - Llama es ~4× más rápido; en una pasada Qwen resolvió una tarea de instrucciones
+    de forma distinta (variación real entre ejecuciones, documentada).
 - **Pruebas:** 31 backend (offline) + 5 E2E (generación real) en verde.
 
 ## Qué mejoraría con más tiempo
