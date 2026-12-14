@@ -22,6 +22,14 @@ def get_ollama() -> OllamaClient:
     return OllamaClient(get_settings())
 
 
+def ollama_for(server_url: str | None) -> OllamaClient:
+    """Return a client for the given server URL (falls back to the local daemon)."""
+    settings = get_settings()
+    if not server_url or server_url.rstrip("/") == settings.ollama_url.rstrip("/"):
+        return get_ollama()
+    return OllamaClient(settings, base_url=server_url)
+
+
 def get_conversations() -> ConversationRepository:
     return ConversationRepository(get_db())
 
@@ -35,6 +43,7 @@ __all__ = [
     "get_settings",
     "get_db",
     "get_ollama",
+    "ollama_for",
     "get_conversations",
     "get_prompts",
 ]

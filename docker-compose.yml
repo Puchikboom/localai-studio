@@ -1,0 +1,58 @@
+# LocalAI Studio — Docker Compose
+#
+# GPU notes:
+#   - The backend and frontend containers do NOT use the GPU directly.
+#   - Only Ollama uses the GPU. By default we talk to an Ollama daemon running
+#     on the host (recommended on laptops) or a trusted remote host.
+#   - To run Ollama itself in Docker with NVIDIA GPU support you need the
+#     NVIDIA Container Toolkit and the `--gpus` reservation (see the optional
+#     `ollama` service below, enabled with `--profile ollama`).
+#
+# Ports are published to 127.0.0.1 only, so nothing is exposed publicly.
+
+services:
+  backend:
+    build: ./backend
+    environment:
+      LOCALAI_OLLAMA_URL: ${OLLAMA_URL:-http://host.docker.internal:11434}
+      # Comma-separated list of trusted remote Ollama endpoints (e.g. Tailscale).
+      # LOCALAI_OLLAMA_REMOTE_URLS: '["http://desktop.tailnet:11434"]'
+      LOCALAI_DB_PATH: /app/data/localai.db
+    volumes:
+      - localai-data:/app/data
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "127.0.0.1:8077:8077"   # API + /docs, localhost only
+    restart: unless-stopped
+
+  frontend:
+    build: ./frontend
+    depends_on:
+      - backend
+    ports:
+      - "127.0.0.1:8080:80"     # UI, localhost only
+    restart: unless-stopped
+
+  # Optional: run Ollama inside Docker with GPU access.
+  # Enable with:  docker compose --profile ollama up
+  # Requires NVIDIA Container Toolkit on the host.
+  ollama:
+    image: ollama/ollama:latest
+    profiles: ["ollama"]
+    ports:
+      - "127.0.0.1:11434:11434"
+    volumes:
+      - ollama-models:/root/.ollama
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    restart: unless-stopped
+
+volumes:
+  localai-data:
+  ollama-models:

@@ -2,95 +2,125 @@
 
 ## Vista general
 
-LocalAI Studio es una aplicación de dos procesos más un daemon externo:
+LocalAI Studio es una aplicación de dos procesos más uno o más daemons Ollama:
 
 | Componente | Tecnología | Puerto | Rol |
 |---|---|---|---|
-| Frontend | React 19 + TypeScript + Vite | 5173 | Interfaz de usuario |
+| Frontend | React 19 + TypeScript + Vite | 5173 (dev) | Interfaz de usuario |
 | Backend | Python + FastAPI + SQLite | 8077 (127.0.0.1) | API, persistencia, orquestación |
-| Motor de inferencia | Ollama | 11434 (127.0.0.1) | Ejecuta los modelos locales |
+| Motor de inferencia | Ollama (local o remoto de confianza) | 11434 | Ejecuta los modelos |
 
 ```
-Browser ──▶ Vite (5173) ──proxy /api──▶ FastAPI (8077) ──▶ Ollama (11434)
-                                              │
+Browser ──▶ Vite (5173) ──proxy /api──▶ FastAPI (8077) ──▶ Ollama local (11434)
+                                              │                    o
+                                              │            Ollama remoto (Tailscale)
                                               └──▶ SQLite (data/localai.db)
 ```
 
 El navegador solo conoce un origen (`http://127.0.0.1:5173`). Vite hace de proxy
-de `/api` hacia el backend, lo que evita CORS en desarrollo y mantiene todo local.
+de `/api` hacia el backend, lo que evita CORS y mantiene todo local.
+
+## Arquitectura adaptativa
+
+El mismo binario funciona en la laptop (GTX 1650, 4 GB) y en el PC (RTX 3060, 12 GB):
+
+- `hardware.py` detecta **GPU, VRAM total/libre, número de GPUs, CUDA, driver,
+  CPU y RAM** en tiempo de ejecución (vía `nvidia-smi` y `/proc`).
+- `profiles.py` asigna un **perfil** (`cpu`, `vram-4`, `vram-8`, `vram-12`,
+  `vram-16`, `vram-24`) con el tamaño máximo cómodo de parámetros, las
+  cuantizaciones recomendadas y los modos de offload disponibles.
+- La API expone perfil, recomendaciones, modelos sugeridos y **avisos** (RAM
+  baja, VRAM libre insuficiente).
+- El offload es configurable por conversación: `num_gpu` (`null`=auto, `0`=CPU,
+  `-1`=todas las capas) y `num_thread`.
+
+## Ollama local y remoto
+
+- `config.servers()` combina el daemon local con una lista de **remotos de
+  confianza** (`LOCALAI_OLLAMA_REMOTE_URLS`), pensados para una red privada
+  como Tailscale.
+- Cada conversación guarda su `server_url`; el backend crea un cliente por
+  servidor (`deps.ollama_for`).
+- El endpoint `/api/servers` reporta alcance, versión y número de modelos.
+- **Nunca** se expone Ollama públicamente: solo hosts de la red privada.
+
+## Comparación de modelos
+
+`POST /api/compare` ejecuta un prompt contra 2–6 modelos **en secuencia**,
+descargando cada modelo (`keep_alive=0`) antes del siguiente. Así es viable en
+equipos con poca VRAM. Los resultados llegan como SSE etiquetados por modelo.
 
 ## Backend
 
-Organización por capas:
-
 ```
 backend/app/
-├── main.py           Creación de la app FastAPI y CORS
-├── config.py         Configuración (pydantic-settings, prefijo LOCALAI_)
-├── deps.py           Dependencias compartidas (DB, cliente Ollama, repositorios)
-├── db.py             Esquema SQLite y migraciones idempotentes
-├── repository.py     Acceso a datos (conversaciones, mensajes, prompts)
-├── schemas.py        Contratos Pydantic (validación de entrada/salida)
-├── ollama_client.py  Cliente HTTP async para Ollama
-├── hardware.py       Detección de GPU/VRAM/CPU
+├── main.py           App FastAPI, CORS, routers
+├── config.py         Configuración (pydantic-settings, prefijo LOCALAI_) + lista de servidores
+├── deps.py           Dependencias: DB, cliente Ollama, ollama_for(), repositorios
+├── db.py             Esquema SQLite + migraciones idempotentes
+├── repository.py     Acceso a datos (conversaciones, mensajes, prompts, búsqueda)
+├── schemas.py        Contratos Pydantic (validación)
+├── ollama_client.py  Cliente HTTP async (chat, tags, ps, unload, version)
+├── hardware.py       Detección de hardware + recomendaciones + avisos
+├── profiles.py       Perfiles de VRAM y estimador de memoria
 └── routers/
-    ├── system.py     /health, /hardware, /models
-    ├── chats.py      CRUD de conversaciones + streaming SSE
-    └── prompts.py    Biblioteca de prompts de sistema
+    ├── system.py     /health, /hardware, /servers, /models
+    ├── chats.py      CRUD + streaming SSE + export
+    ├── prompts.py    Biblioteca de prompts
+    └── compare.py    Comparación multi-modelo secuencial
 ```
 
 ### Decisiones de diseño
 
-- **Sin ORM.** Se usa `sqlite3` de la librería estándar con SQL explícito:
-  menos dependencias, arranque más rápido y control total del esquema.
-- **Streaming con SSE.** El endpoint `POST /chats/{id}/messages` devuelve
-  `text/event-stream`. Cada evento es `data: {"type": ..., ...}\n\n`.
-  Tipos de evento: `token`, `thinking`, `done`, `error`.
-- **Cancelación.** Si el cliente cierra la conexión, el generador recibe
-  `asyncio.CancelledError`; el bloque `finally` persiste lo generado hasta ese
-  momento para no perder la respuesta parcial.
-- **Modelos de razonamiento.** Se separa `content` de `thinking`. La opción
-  `think` (auto / on / off) se reenvía a Ollama cuando aplica.
-- **Validación.** Todos los cuerpos se validan con Pydantic: rangos de
-  parámetros, longitud de mensajes, roles permitidos (a nivel de SQLite).
-- **Seguridad.** El backend se ata a `127.0.0.1`. No hay autenticación porque
-  no se expone a la red; cualquier exposición requeriría un cambio explícito.
+- **Sin ORM.** `sqlite3` de la stdlib con SQL explícito: menos dependencias.
+- **Streaming SSE.** Eventos `token`, `thinking`, `done`, `error`.
+- **Cancelación.** El cierre del cliente provoca `CancelledError`; el bloque
+  `finally` persiste la salida parcial.
+- **Modelos de razonamiento.** Se separa `content` de `thinking`; `think`
+  (auto/on/off) se reenvía a Ollama.
+- **Validación.** Pydantic en toda frontera: rangos, longitudes, roles.
+- **Seguridad.** Bind a `127.0.0.1`; sin autenticación porque no se expone.
 
 ### Persistencia
 
-Tablas: `conversations`, `messages`, `system_prompts`.
-Las migraciones se aplican de forma idempotente en `db.init_schema()`
-(por ejemplo, `ALTER TABLE messages ADD COLUMN thinking`).
+Tablas `conversations` (incluye `server_url`), `messages` (incluye `thinking`) y
+`system_prompts`. Migraciones idempotentes en `db.init_schema()`.
 
 ## Frontend
 
 ```
 frontend/src/
-├── main.tsx           Punto de entrada
-├── App.tsx            Estado global y flujo de la aplicación
-├── api.ts             Cliente tipado (fetch + parseo de SSE)
-├── types.ts           Tipos que reflejan los esquemas del backend
-├── styles.css         Tema oscuro propio (sin frameworks CSS)
+├── main.tsx           Punto de entrada (I18nProvider)
+├── App.tsx            Estado global y flujos
+├── api.ts             Cliente tipado (fetch + parseo SSE)
+├── types.ts           Tipos espejo del backend
+├── i18n.tsx           Internacionalización ES/EN (sin librerías)
+├── theme.ts           Tema claro/oscuro persistente
+├── styles.css         Tema propio, sin degradados, bordes finos
 └── components/
-    ├── Sidebar.tsx        Lista de conversaciones
-    ├── TopBar.tsx         Selector de modelo + estado de hardware
-    ├── MessageList.tsx    Mensajes, razonamiento y métricas
-    ├── Composer.tsx       Entrada de texto y botón de detener
-    └── SettingsPanel.tsx  Prompts, parámetros, exportación, hardware
+    ├── Sidebar.tsx        Búsqueda, renombrado, eliminación
+    ├── TopBar.tsx         Servidor, modelo, tema, idioma, comparar
+    ├── MessageList.tsx    Markdown, razonamiento, métricas, copiar
+    ├── Markdown.tsx       react-markdown + GFM + resaltado
+    ├── Composer.tsx       Entrada y detener
+    ├── SettingsPanel.tsx  Prompts, parámetros, offload, hardware, export
+    └── CompareView.tsx    Comparación secuencial multi-modelo
 ```
-
-El streaming se consume con `fetch` + `ReadableStream`, dividiendo el buffer por
-`\n\n` y parseando cada línea `data:`. La cancelación usa `AbortController`.
 
 ## Pruebas
 
-- **Backend:** 22 pruebas con `pytest`. Un cliente Ollama falso (`FakeOllama`)
-  permite ejecutar todo el flujo —incluido el streaming— sin daemon ni modelos.
-- **Frontend:** `tsc -b` como verificación de tipos en el build.
+- **Unitarias / integración (backend):** `pytest`, totalmente offline con un
+  cliente Ollama falso (`FakeOllama`). Cubre hardware/perfiles, conversaciones,
+  búsqueda, streaming, razonamiento, export, prompts, comparación y el cliente
+  HTTP (con `httpx.MockTransport`).
+- **E2E (frontend):** Playwright sobre Chromium del sistema (sin descargas):
+  carga, idioma, tema, búsqueda y una generación real con streaming.
+- **Tipos:** `tsc -b` como parte del build.
 
 ## Límites conocidos (honestidad técnica)
 
-- No hay autenticación: es una app de un solo usuario en localhost.
-- La métrica de tokens/segundo depende de los tiempos reportados por Ollama.
-- Los modelos de razonamiento pueden agotar el contexto pensando si `num_ctx`
-  es pequeño; se recomienda subirlo o usar `think: false`.
+- Sin autenticación: app de un solo usuario en localhost.
+- El estimador de VRAM es heurístico (pesos + KV aproximada); se usa solo para avisos.
+- La comparación es secuencial por diseño; no paraleliza para no agotar la VRAM.
+- Los modelos de razonamiento pueden agotar el contexto pensando si `num_ctx` es
+  pequeño; usa `think: false` o sube `num_ctx`.

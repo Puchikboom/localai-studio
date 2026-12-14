@@ -15,6 +15,7 @@ def _row_to_conversation(row: sqlite3.Row, message_count: int = 0) -> dict[str, 
         "id": row["id"],
         "title": row["title"],
         "model": row["model"],
+        "server_url": row["server_url"] if "server_url" in row.keys() else "",
         "system_prompt": row["system_prompt"],
         "params": GenerationParams(**json.loads(row["params_json"])),
         "created_at": row["created_at"],
@@ -48,29 +49,44 @@ class ConversationRepository:
         title: str,
         system_prompt: str,
         params: GenerationParams,
+        server_url: str = "",
     ) -> dict[str, Any]:
         now = utcnow()
         with self.db.connect() as conn:
             cur = conn.execute(
                 """INSERT INTO conversations
-                   (title, model, system_prompt, params_json, created_at, updated_at)
-                   VALUES (?, ?, ?, ?, ?, ?)""",
-                (title, model, system_prompt, params.model_dump_json(), now, now),
+                   (title, model, server_url, system_prompt, params_json, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                (title, model, server_url, system_prompt, params.model_dump_json(), now, now),
             )
             row = conn.execute(
                 "SELECT * FROM conversations WHERE id = ?", (cur.lastrowid,)
             ).fetchone()
         return _row_to_conversation(row, 0)
 
-    def list(self) -> list[dict[str, Any]]:
+    def list(self, query: str | None = None) -> list[dict[str, Any]]:
+        like = f"%{query.strip()}%" if query and query.strip() else None
         with self.db.connect() as conn:
-            rows = conn.execute(
-                """SELECT c.*, COUNT(m.id) AS message_count
-                   FROM conversations c
-                   LEFT JOIN messages m ON m.conversation_id = c.id
-                   GROUP BY c.id
-                   ORDER BY c.updated_at DESC"""
-            ).fetchall()
+            if like:
+                rows = conn.execute(
+                    """SELECT c.*, COUNT(m.id) AS message_count
+                       FROM conversations c
+                       LEFT JOIN messages m ON m.conversation_id = c.id
+                       WHERE c.title LIKE ? OR c.model LIKE ?
+                          OR EXISTS (SELECT 1 FROM messages mm
+                                     WHERE mm.conversation_id = c.id AND mm.content LIKE ?)
+                       GROUP BY c.id
+                       ORDER BY c.updated_at DESC""",
+                    (like, like, like),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """SELECT c.*, COUNT(m.id) AS message_count
+                       FROM conversations c
+                       LEFT JOIN messages m ON m.conversation_id = c.id
+                       GROUP BY c.id
+                       ORDER BY c.updated_at DESC"""
+                ).fetchall()
         return [_row_to_conversation(r, r["message_count"]) for r in rows]
 
     def get(self, conv_id: int, *, with_messages: bool = False) -> dict[str, Any] | None:
@@ -91,7 +107,7 @@ class ConversationRepository:
         return result
 
     def update(self, conv_id: int, **fields: Any) -> dict[str, Any] | None:
-        allowed = {"title", "model", "system_prompt"}
+        allowed = {"title", "model", "system_prompt", "server_url"}
         sets, values = [], []
         for key, value in fields.items():
             if value is None:

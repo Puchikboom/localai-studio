@@ -13,6 +13,12 @@ dist/
 *.local
 *.tsbuildinfo
 
+# Playwright
+test-results/
+playwright-report/
+docs/demo/*/
+!docs/demo/*.mp4
+
 # Local data & secrets
 backend/data/
 *.db

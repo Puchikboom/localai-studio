@@ -10,7 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from . import __version__
 from .config import get_settings
 from .deps import get_db
-from .routers import chats, prompts, system
+from .routers import chats, compare, prompts, system
 
 
 @asynccontextmanager
@@ -37,6 +37,7 @@ def create_app() -> FastAPI:
     app.include_router(system.router, prefix="/api")
     app.include_router(chats.router, prefix="/api")
     app.include_router(prompts.router, prefix="/api")
+    app.include_router(compare.router, prefix="/api")
     return app
 
 

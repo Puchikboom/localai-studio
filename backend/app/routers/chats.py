@@ -7,12 +7,12 @@ import json
 import time
 from collections.abc import AsyncIterator
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import PlainTextResponse, StreamingResponse
 
 from ..config import Settings
-from ..deps import get_conversations, get_ollama, get_settings
-from ..ollama_client import OllamaClient, OllamaError
+from ..deps import get_conversations, get_settings, ollama_for
+from ..ollama_client import OllamaError
 from ..repository import ConversationRepository
 from ..schemas import (
     ChatRequest,
@@ -31,8 +31,11 @@ def _default_title(content: str) -> str:
 
 
 @router.get("", response_model=list[ConversationSummary])
-def list_conversations(repo: ConversationRepository = Depends(get_conversations)):
-    return repo.list()
+def list_conversations(
+    q: str | None = Query(None, max_length=200, description="Search title, model or content"),
+    repo: ConversationRepository = Depends(get_conversations),
+):
+    return repo.list(query=q)
 
 
 @router.post("", response_model=ConversationDetail, status_code=201)
@@ -45,6 +48,7 @@ def create_conversation(
         title=payload.title or "Nueva conversación",
         system_prompt=payload.system_prompt,
         params=payload.params,
+        server_url=payload.server_url,
     )
     return repo.get(conv["id"], with_messages=True)
 
@@ -69,6 +73,7 @@ def update_conversation(
         conv_id,
         title=payload.title,
         model=payload.model,
+        server_url=payload.server_url,
         system_prompt=payload.system_prompt,
         params=payload.params,
     )
@@ -117,13 +122,13 @@ async def send_message(
     conv_id: int,
     payload: ChatRequest,
     repo: ConversationRepository = Depends(get_conversations),
-    ollama: OllamaClient = Depends(get_ollama),
     settings: Settings = Depends(get_settings),
 ):
     conv = repo.get(conv_id)
     if conv is None:
         raise HTTPException(status_code=404, detail="Conversación no encontrada")
 
+    ollama = ollama_for(conv.get("server_url"))
     params = payload.params or conv["params"]
     repo.add_message(conv_id, "user", payload.content)
     repo.touch(conv_id)
@@ -147,6 +152,7 @@ async def send_message(
                 messages,
                 params.to_ollama_options(),
                 think=params.think,
+                keep_alive=params.keep_alive or "5m",
             ):
                 if chunk.thinking:
                     thinking_parts.append(chunk.thinking)

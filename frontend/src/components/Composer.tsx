@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useI18n } from "../i18n";
 
 interface Props {
   onSend: (text: string) => void;
@@ -8,6 +9,7 @@ interface Props {
 }
 
 export function Composer({ onSend, onCancel, streaming, disabled }: Props) {
+  const { t } = useI18n();
   const [text, setText] = useState("");
 
   function submit() {
@@ -21,9 +23,10 @@ export function Composer({ onSend, onCancel, streaming, disabled }: Props) {
     <div className="composer">
       <div className="row">
         <textarea
-          placeholder="Escribe un mensaje…  (Enter envía · Shift+Enter salto de línea)"
+          placeholder={t("composerPlaceholder")}
           value={text}
           disabled={disabled}
+          rows={2}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === "Enter" && !e.shiftKey) {
@@ -33,12 +36,12 @@ export function Composer({ onSend, onCancel, streaming, disabled }: Props) {
           }}
         />
         {streaming ? (
-          <button className="danger" onClick={onCancel} title="Detener generación">
-            ■ Detener
+          <button className="danger" onClick={onCancel}>
+            ■ {t("stop")}
           </button>
         ) : (
           <button className="primary" onClick={submit} disabled={disabled || !text.trim()}>
-            Enviar
+            {t("send")}
           </button>
         )}
       </div>

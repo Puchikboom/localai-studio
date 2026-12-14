@@ -35,9 +35,9 @@ class StreamChunk:
 
 
 class OllamaClient:
-    def __init__(self, settings: Settings) -> None:
+    def __init__(self, settings: Settings, base_url: str | None = None) -> None:
         self.settings = settings
-        self.base_url = settings.ollama_url.rstrip("/")
+        self.base_url = (base_url or settings.ollama_url).rstrip("/")
 
     def _client(self, timeout: float) -> httpx.AsyncClient:
         return httpx.AsyncClient(
@@ -71,6 +71,16 @@ class OllamaClient:
                 return resp.json().get("models", [])
         except httpx.HTTPError as exc:  # pragma: no cover - network dependent
             raise OllamaError(f"No se pudo consultar Ollama: {exc}") from exc
+
+    async def running_models(self) -> list[dict]:
+        """Models currently loaded in memory (GET /api/ps)."""
+        try:
+            async with self._client(5.0) as client:
+                resp = await client.get("/api/ps")
+                resp.raise_for_status()
+                return resp.json().get("models", [])
+        except httpx.HTTPError:
+            return []
 
     async def chat_stream(
         self,
@@ -120,3 +130,14 @@ class OllamaClient:
                         )
         except httpx.HTTPError as exc:
             raise OllamaError(f"Error de conexión con Ollama: {exc}") from exc
+
+    async def unload(self, model: str) -> None:
+        """Ask Ollama to unload a model from memory (keep_alive=0)."""
+        try:
+            async with self._client(10.0) as client:
+                await client.post(
+                    "/api/generate",
+                    json={"model": model, "keep_alive": 0, "prompt": ""},
+                )
+        except httpx.HTTPError:
+            pass

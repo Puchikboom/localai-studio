@@ -33,6 +33,9 @@ class Settings(BaseSettings):
 
     # Ollama
     ollama_url: str = "http://127.0.0.1:11434"
+    # Trusted remote Ollama endpoints (e.g. over a private Tailscale network).
+    # Never expose Ollama publicly; only reachable hosts belong here.
+    ollama_remote_urls: list[str] = []
     ollama_timeout: float = 300.0  # seconds for a full generation
     ollama_connect_timeout: float = 5.0
 
@@ -49,6 +52,15 @@ class Settings(BaseSettings):
     # Safety limits
     max_message_chars: int = 20_000
     max_context_messages: int = 40
+
+    def servers(self) -> list[dict[str, str]]:
+        """All configured Ollama endpoints: the local daemon plus trusted remotes."""
+        result = [{"name": "Local", "url": self.ollama_url.rstrip("/"), "kind": "local"}]
+        for i, url in enumerate(self.ollama_remote_urls, start=1):
+            result.append(
+                {"name": f"Remote {i}", "url": url.rstrip("/"), "kind": "remote"}
+            )
+        return result
 
 
 @lru_cache

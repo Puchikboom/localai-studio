@@ -1,65 +1,61 @@
 # LocalAI Studio
 
 A local, privacy-first chat studio for LLMs running on [Ollama](https://ollama.com).
-Talk to your models, tune generation parameters, keep persistent history in SQLite,
-and measure latency and throughput — **all on your own machine, with no cloud calls**.
+Talk to your models, tune generation, keep persistent history in SQLite, compare
+models side by side, and measure latency and throughput — **all on your own
+machine, with no cloud calls**.
 
 > Independent project by **Daniela Frías** — Software & AI Engineering Lab.
 > See [`../../ROADMAP.md`](../../ROADMAP.md) and [`../../HARDWARE.md`](../../HARDWARE.md).
 
-![LocalAI Studio chat](docs/screenshot-chat.png)
+![LocalAI Studio — chat with Markdown](docs/screenshot-chat.png)
 
-## Features
+## Highlights
 
-- **Model discovery** — lists every model installed in Ollama.
-- **Streaming chat** — token-by-token answers over Server-Sent Events.
-- **Reasoning models** — captures the model's separate *thinking* channel and can
-  disable it (`think: false`) for fast direct answers.
-- **Persistent history** — conversations and messages stored in SQLite.
-- **Generation controls** — temperature, top-p, top-k, repeat penalty, context size, seed.
-- **System prompt library** — reusable prompts, saved and selectable.
-- **Metrics** — latency, token count and tokens/second per reply.
-- **Export** — download a conversation as JSON or Markdown.
-- **Error handling & cancellation** — stop a generation mid-stream; partial output is kept.
-- **Hardware-aware** — detects the GPU at runtime and recommends models that fit VRAM.
+- **Adaptive to your hardware.** Detects GPU/VRAM/CPU/RAM at runtime and picks a
+  performance profile (`cpu`, 4/8/12/16/24 GB VRAM), so the same build works on a
+  4 GB laptop and a 12 GB desktop.
+- **Local and remote Ollama.** Talk to a local daemon or a trusted remote one
+  (e.g. your desktop GPU over a private Tailscale network) — never exposed publicly.
+- **Streaming chat** over Server-Sent Events, with cancellation and partial output kept.
+- **Reasoning models** — captures the separate *thinking* channel and can disable it
+  (`think: false`) for fast direct answers.
+- **Model comparison** — run one prompt across 2–6 models **sequentially**, unloading
+  each before the next (low-VRAM friendly).
+- **Markdown** rendering with tables, code blocks and syntax highlighting.
+- **Light & dark themes**, **ES/EN** interface.
+- **Conversation management** — search, rename, delete, export (JSON/Markdown).
+- **Generation controls** — temperature, top-p, top-k, repeat penalty, context,
+  seed, GPU offload (`num_gpu`), CPU threads, keep-alive.
+- **Metrics** — latency, tokens and tokens/second per reply.
+
+| Light theme | Compare view |
+|---|---|
+| ![Light theme](docs/screenshot-light.png) | ![Compare](docs/screenshot-compare-light.png) |
+
+**Demo video:** [`docs/demo/localai-studio-demo.mp4`](docs/demo/localai-studio-demo.mp4)
 
 ## Architecture
 
 ```
-┌────────────────────────┐        /api (proxy, same origin)        ┌────────────────────────┐
-│  Frontend              │ ──────────────────────────────────────▶ │  Backend               │
-│  React + TypeScript    │        SSE stream (text/event-stream)   │  FastAPI (Python)      │
-│  Vite dev server :5173 │ ◀────────────────────────────────────── │  :8077 (127.0.0.1)     │
-└────────────────────────┘                                         └───────────┬────────────┘
-                                                                               │ HTTP
-                                                                               ▼
-                                                                   ┌────────────────────────┐
-                                                                   │  Ollama daemon         │
-                                                                   │  127.0.0.1:11434       │
-                                                                   └────────────────────────┘
-                                                                               │
-                                                                   ┌────────────────────────┐
-                                                                   │  SQLite (localai.db)   │
-                                                                   └────────────────────────┘
+Browser ──▶ Vite (5173) ──proxy /api──▶ FastAPI (8077) ──▶ Ollama local (11434)
+                                              │                    or
+                                              │            remote Ollama (Tailscale)
+                                              └──▶ SQLite (data/localai.db)
 ```
 
 - The backend binds to **127.0.0.1 only** and is never exposed publicly.
-- The frontend talks to the backend through the Vite proxy, so the browser uses one origin.
-- Ollama stays on its default localhost port.
-
-Full details: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
+- Each conversation targets a server (local or a trusted remote).
+- Full details: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) · API: [`docs/API.md`](docs/API.md).
 
 ## Requirements
 
-- **Python 3.11+** and [`uv`](https://docs.astral.sh/uv/) (or plain `venv` + `pip`).
+- **Python 3.11+** and [`uv`](https://docs.astral.sh/uv/) (or `venv` + `pip`).
 - **Node.js 18+** and npm.
 - **Ollama** running locally with at least one model installed.
 
-Check your setup:
-
 ```bash
-ollama --version
-ollama list
+ollama --version && ollama list
 ```
 
 ## Installation
@@ -71,7 +67,7 @@ uv venv
 uv pip install -e ".[dev]"
 uv run uvicorn app.main:app --host 127.0.0.1 --port 8077
 
-# 2. Frontend (in a second terminal)
+# 2. Frontend (second terminal)
 cd frontend
 npm install
 npm run dev
@@ -79,40 +75,43 @@ npm run dev
 
 Open <http://127.0.0.1:5173>.
 
+### Docker
+
+```bash
+docker compose up --build     # UI http://127.0.0.1:8080
+```
+
+GPU and remote-Ollama notes: [`docs/DOCKER.md`](docs/DOCKER.md).
+
 ## Usage
 
-1. Pick a model in the top bar.
-2. Write a message and press **Enter**.
-3. Watch the answer stream in. The footer shows latency, tokens and tokens/second.
-4. Use the right panel to tune parameters or load a system prompt.
-5. Export the conversation as Markdown or JSON.
+1. Pick a server (Local or a trusted remote) and a model in the top bar.
+2. Write a message and press **Enter**. Watch the answer stream in.
+3. Tune parameters or load a system prompt in the right panel.
+4. Use **Compare** to run one prompt across several models sequentially.
+5. Export a conversation as Markdown or JSON; switch theme/language in the top bar.
 
-### API (local)
+### Remote Ollama over Tailscale (no public exposure)
 
-| Method | Path | Description |
-|---|---|---|
-| GET | `/api/health` | Service and Ollama status |
-| GET | `/api/hardware` | GPU/VRAM/CPU detection + recommendations |
-| GET | `/api/models` | Installed Ollama models |
-| GET/POST | `/api/chats` | List / create conversations |
-| GET/PATCH/DELETE | `/api/chats/{id}` | Read / update / delete |
-| POST | `/api/chats/{id}/messages` | Send a turn (SSE stream) |
-| GET | `/api/chats/{id}/export?format=json\|md` | Export |
-| GET/POST/DELETE | `/api/prompts` | System prompt library |
+```bash
+export LOCALAI_OLLAMA_REMOTE_URLS='["http://desktop.tailnet-name.ts.net:11434"]'
+```
 
-Interactive docs at <http://127.0.0.1:8077/docs>.
+The endpoint then appears in the studio's server selector. Only add hosts you
+trust and that are reachable solely over your private network.
 
 ## Tests
 
 ```bash
-cd backend
-uv run pytest -q      # 22 tests, fully offline (Ollama is faked)
+# Backend: unit + integration (fully offline, Ollama is faked)
+cd backend && uv run pytest -q          # 31 tests
 uv run ruff check app tests
-```
 
-```bash
-cd frontend
-npm run build         # type-check + production build
+# Frontend: type-check + build
+cd frontend && npm run build
+
+# End-to-end (uses system Chromium, no browser download)
+cd frontend && npx playwright test      # 5 tests
 ```
 
 ## Configuration
@@ -120,15 +119,10 @@ npm run build         # type-check + production build
 Backend settings use the `LOCALAI_` env prefix (see `backend/app/config.py`).
 Copy `backend/.env.example` to `backend/.env` to override defaults.
 
-## Hardware note
-
-The studio adapts to the GPU present at runtime. On a **4 GB** GPU it recommends
-Q4 models up to ~3B; on a **12 GB** GPU, 7B–13B models fit comfortably.
-See [`../../HARDWARE.md`](../../HARDWARE.md) for the audited reference machine.
-
 ## License
 
-MIT — see [`LICENSE`](LICENSE).
+MIT — see [`LICENSE`](LICENSE). Dependency and model licenses are respected;
+this project ships no model weights and downloads none automatically.
 
 ---
 

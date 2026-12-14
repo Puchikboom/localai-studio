@@ -19,6 +19,7 @@ CREATE TABLE IF NOT EXISTS conversations (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     title         TEXT NOT NULL,
     model         TEXT NOT NULL,
+    server_url    TEXT NOT NULL DEFAULT '',
     system_prompt TEXT NOT NULL DEFAULT '',
     params_json   TEXT NOT NULL DEFAULT '{}',
     created_at    TEXT NOT NULL,
@@ -56,9 +57,12 @@ def utcnow() -> str:
 
 def _migrate(conn: sqlite3.Connection) -> None:
     """Add columns introduced after the first release, idempotently."""
-    cols = {row["name"] for row in conn.execute("PRAGMA table_info(messages)")}
-    if "thinking" not in cols:
+    msg_cols = {row["name"] for row in conn.execute("PRAGMA table_info(messages)")}
+    if "thinking" not in msg_cols:
         conn.execute("ALTER TABLE messages ADD COLUMN thinking TEXT")
+    conv_cols = {row["name"] for row in conn.execute("PRAGMA table_info(conversations)")}
+    if "server_url" not in conv_cols:
+        conn.execute("ALTER TABLE conversations ADD COLUMN server_url TEXT NOT NULL DEFAULT ''")
 
 
 class Database:

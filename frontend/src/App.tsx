@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, streamMessage } from "./api";
+import { CompareView } from "./components/CompareView";
 import { Composer } from "./components/Composer";
 import { MessageList } from "./components/MessageList";
 import { SettingsPanel } from "./components/SettingsPanel";
 import { Sidebar } from "./components/Sidebar";
 import { TopBar } from "./components/TopBar";
+import { useI18n } from "./i18n";
+import { useTheme } from "./theme";
 import {
   DEFAULT_PARAMS,
   type ConversationDetail,
@@ -15,21 +18,29 @@ import {
   type Message,
   type Metrics,
   type ModelInfo,
+  type ServerInfo,
   type StreamEvent,
   type SystemPrompt,
 } from "./types";
 
 export default function App() {
+  const { t, lang, setLang } = useI18n();
+  const { theme, toggle: toggleTheme } = useTheme();
+
   const [health, setHealth] = useState<HealthInfo | null>(null);
   const [hardware, setHardware] = useState<HardwareInfo | null>(null);
+  const [servers, setServers] = useState<ServerInfo[]>([]);
+  const [serverUrl, setServerUrl] = useState("");
   const [models, setModels] = useState<ModelInfo[]>([]);
   const [prompts, setPrompts] = useState<SystemPrompt[]>([]);
   const [chats, setChats] = useState<ConversationSummary[]>([]);
+  const [search, setSearch] = useState("");
   const [active, setActive] = useState<ConversationDetail | null>(null);
 
   const [draftParams, setDraftParams] = useState<GenerationParams>(DEFAULT_PARAMS);
   const [draftSystem, setDraftSystem] = useState("");
   const [settingsOpen, setSettingsOpen] = useState(true);
+  const [compareOpen, setCompareOpen] = useState(false);
 
   const [streaming, setStreaming] = useState(false);
   const [streamText, setStreamText] = useState("");
@@ -39,70 +50,121 @@ export default function App() {
 
   const abortRef = useRef<AbortController | null>(null);
 
-  const refreshChats = useCallback(async () => {
-    setChats(await api.listChats());
+  const refreshChats = useCallback(async (q = search) => {
+    setChats(await api.listChats(q || undefined));
+  }, [search]);
+
+  const reloadModels = useCallback(async (url: string) => {
+    setModels(await api.models(url || undefined));
+  }, []);
+
+  const reload = useCallback(async () => {
+    setError(null);
+    try {
+      const [h, hw, srv, p] = await Promise.all([
+        api.health(),
+        api.hardware(),
+        api.servers(),
+        api.listPrompts(),
+      ]);
+      setHealth(h);
+      setHardware(hw);
+      setServers(srv);
+      setPrompts(p);
+      await reloadModels(serverUrl);
+      await refreshChats("");
+    } catch (e) {
+      setError(`${t("connectionError")}: ${(e as Error).message}`);
+    }
+  }, [reloadModels, refreshChats, serverUrl, t]);
+
+  useEffect(() => {
+    reload();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
-    (async () => {
-      try {
-        const [h, hw, m, p] = await Promise.all([
-          api.health(),
-          api.hardware(),
-          api.models(),
-          api.listPrompts(),
-        ]);
-        setHealth(h);
-        setHardware(hw);
-        setModels(m);
-        setPrompts(p);
-        await refreshChats();
-      } catch (e) {
-        setError(`No se pudo conectar con el backend: ${(e as Error).message}`);
-      }
-    })();
-  }, [refreshChats]);
+    const id = setTimeout(() => {
+      refreshChats(search).catch(() => undefined);
+    }, 200);
+    return () => clearTimeout(id);
+  }, [search, refreshChats]);
+
+  useEffect(() => {
+    reloadModels(serverUrl).catch(() => undefined);
+  }, [serverUrl, reloadModels]);
 
   const openChat = useCallback(async (id: number) => {
     setError(null);
-    const detail = await api.getChat(id);
-    setActive(detail);
-    setDraftParams(detail.params);
-    setDraftSystem(detail.system_prompt);
-  }, []);
+    try {
+      const detail = await api.getChat(id);
+      setActive(detail);
+      setDraftParams(detail.params);
+      setDraftSystem(detail.system_prompt);
+      if (detail.server_url !== serverUrl) setServerUrl(detail.server_url);
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }, [serverUrl]);
 
   const newChat = useCallback(async () => {
     setError(null);
     const model = models[0]?.name;
     if (!model) {
-      setError("No hay modelos instalados en Ollama. Instala uno con `ollama pull <modelo>`.");
+      setError(t("noModels"));
       return;
     }
-    const conv = await api.createChat({
-      model,
-      title: "Nueva conversación",
-      system_prompt: draftSystem,
-      params: draftParams,
-    });
-    await refreshChats();
-    await openChat(conv.id);
-  }, [models, draftSystem, draftParams, refreshChats, openChat]);
+    try {
+      const conv = await api.createChat({
+        model,
+        title: t("newChatTitle"),
+        server_url: serverUrl,
+        system_prompt: draftSystem,
+        params: draftParams,
+      });
+      await refreshChats("");
+      await openChat(conv.id);
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }, [models, serverUrl, draftSystem, draftParams, refreshChats, openChat, t]);
 
   const deleteChat = useCallback(
     async (id: number) => {
-      if (!confirm("¿Eliminar esta conversación?")) return;
-      await api.deleteChat(id);
-      if (active?.id === id) setActive(null);
-      await refreshChats();
+      if (!confirm(t("deleteConfirm"))) return;
+      try {
+        await api.deleteChat(id);
+        if (active?.id === id) setActive(null);
+        await refreshChats("");
+      } catch (e) {
+        setError((e as Error).message);
+      }
     },
-    [active, refreshChats],
+    [active, refreshChats, t],
+  );
+
+  const renameChat = useCallback(
+    async (id: number, title: string) => {
+      try {
+        const updated = await api.updateChat(id, { title });
+        if (active?.id === id) setActive(updated);
+        await refreshChats(search);
+      } catch (e) {
+        setError((e as Error).message);
+      }
+    },
+    [active, refreshChats, search],
   );
 
   const persistSettings = useCallback(
-    async (patch: Partial<{ model: string; params: GenerationParams; system_prompt: string }>) => {
+    async (patch: Partial<{ model: string; server_url: string; params: GenerationParams; system_prompt: string }>) => {
       if (!active) return;
-      const updated = await api.updateChat(active.id, patch);
-      setActive(updated);
+      try {
+        const updated = await api.updateChat(active.id, patch);
+        setActive(updated);
+      } catch (e) {
+        setError((e as Error).message);
+      }
     },
     [active],
   );
@@ -116,7 +178,6 @@ export default function App() {
       setStreamThinking("");
       setMetrics(null);
 
-      // Optimistic user bubble.
       const optimistic: Message = {
         id: -Date.now(),
         role: "user",
@@ -134,9 +195,9 @@ export default function App() {
       abortRef.current = controller;
 
       try {
-        // Keep the conversation row in sync so history/export are correct.
         await persistSettings({
           model: active.model,
+          server_url: active.server_url,
           params: draftParams,
           system_prompt: draftSystem,
         });
@@ -145,8 +206,8 @@ export default function App() {
           text,
           draftParams,
           (event: StreamEvent) => {
-            if (event.type === "token") setStreamText((t) => t + event.content);
-            else if (event.type === "thinking") setStreamThinking((t) => t + event.content);
+            if (event.type === "token") setStreamText((v) => v + event.content);
+            else if (event.type === "thinking") setStreamThinking((v) => v + event.content);
             else if (event.type === "done") setMetrics(event.metrics);
             else if (event.type === "error") setError(event.detail);
           },
@@ -160,7 +221,7 @@ export default function App() {
         setStreamText("");
         setStreamThinking("");
         await openChat(active.id);
-        await refreshChats();
+        await refreshChats("");
       }
     },
     [active, draftParams, draftSystem, persistSettings, openChat, refreshChats],
@@ -168,17 +229,18 @@ export default function App() {
 
   const cancel = useCallback(() => abortRef.current?.abort(), []);
 
-  const canExport = !!active && !streaming;
-
   return (
     <div className={`app ${settingsOpen ? "" : "no-settings"}`}>
       <Sidebar
         chats={chats}
         activeId={active?.id ?? null}
         healthOk={health?.ollama_reachable ?? false}
+        search={search}
+        onSearch={setSearch}
         onSelect={openChat}
         onNew={newChat}
         onDelete={deleteChat}
+        onRename={renameChat}
         busy={streaming}
       />
 
@@ -191,14 +253,24 @@ export default function App() {
             setActive({ ...active, model: name });
             persistSettings({ model: name });
           }}
+          servers={servers}
+          serverUrl={serverUrl}
+          onServerChange={setServerUrl}
           health={health}
           hardware={hardware}
           settingsOpen={settingsOpen}
           onToggleSettings={() => setSettingsOpen((s) => !s)}
+          compareOpen={compareOpen}
+          onToggleCompare={() => setCompareOpen((s) => !s)}
+          theme={theme}
+          onToggleTheme={toggleTheme}
+          onToggleLang={() => setLang(lang === "es" ? "en" : "es")}
           busy={streaming}
         />
 
-        {active ? (
+        {compareOpen ? (
+          <CompareView models={models} params={draftParams} systemPrompt={draftSystem} hardware={hardware} />
+        ) : active ? (
           <>
             <MessageList
               messages={active.messages}
@@ -213,13 +285,13 @@ export default function App() {
         ) : (
           <div className="empty">
             <div>
-              <h2>LocalAI Studio</h2>
+              <h2>{t("emptyTitle")}</h2>
               <p>
-                Conversa con modelos locales vía Ollama. {models.length} modelo(s) detectado(s).
+                {t("emptySubtitle")} {models.length} {t("modelsDetected")}.
               </p>
               {error && <div className="error">{error}</div>}
               <button className="primary" onClick={newChat} disabled={streaming}>
-                Crear conversación
+                {t("createChat")}
               </button>
             </div>
           </div>
@@ -229,7 +301,7 @@ export default function App() {
       {settingsOpen && (
         <SettingsPanel
           params={draftParams}
-          onParams={(p) => setDraftParams(p)}
+          onParams={setDraftParams}
           systemPrompt={draftSystem}
           onSystemPrompt={setDraftSystem}
           prompts={prompts}
@@ -242,12 +314,16 @@ export default function App() {
             }
           }}
           onDeletePrompt={async (id) => {
-            await api.deletePrompt(id);
-            setPrompts((prev) => prev.filter((p) => p.id !== id));
+            try {
+              await api.deletePrompt(id);
+              setPrompts((prev) => prev.filter((p) => p.id !== id));
+            } catch (e) {
+              setError((e as Error).message);
+            }
           }}
           hardware={hardware}
           onExport={(fmt) => active && window.open(api.exportUrl(active.id, fmt), "_blank")}
-          canExport={canExport}
+          canExport={!!active && !streaming}
         />
       )}
     </div>

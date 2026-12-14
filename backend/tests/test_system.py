@@ -1,12 +1,8 @@
-"""Tests for /api/health, /api/hardware and /api/models."""
+"""Tests for /api/health, /api/hardware, /api/servers and /api/models."""
 
 from __future__ import annotations
 
-from fastapi.testclient import TestClient
-
-from app import deps
-from app.main import create_app
-from tests.conftest import FakeOllama
+from tests.conftest import FakeOllama, _make_client
 
 
 def test_health_ok(client):
@@ -18,14 +14,11 @@ def test_health_ok(client):
     assert body["models_count"] == 1
 
 
-def test_health_degraded_when_ollama_down(app_env):
-    app = create_app()
-    app.dependency_overrides[deps.get_ollama] = lambda: FakeOllama(reachable=False)
-    with TestClient(app) as c:
+def test_health_degraded_when_ollama_down(app_env, monkeypatch):
+    with _make_client(monkeypatch, FakeOllama(reachable=False)) as c:
         body = c.get("/api/health").json()
     assert body["status"] == "degraded"
     assert body["ollama_reachable"] is False
-    app.dependency_overrides.clear()
 
 
 def test_models_listing(client):
@@ -35,9 +28,21 @@ def test_models_listing(client):
     assert model["name"] == "fake:3b-q4_K_M"
     assert model["quantization"] == "Q4_K_M"
     assert model["fits_vram"] in (True, False, None)
+    assert "warning" in model
 
 
-def test_hardware_reports_recommendations(client):
+def test_hardware_profile_and_recommendations(client):
     body = client.get("/api/hardware").json()
     assert "recommendations" in body
     assert isinstance(body["recommendations"], list)
+    # Profile is derived from detected VRAM and always one of the known keys.
+    assert body["profile"] in {"cpu", "vram-4", "vram-8", "vram-12", "vram-16", "vram-24"}
+    assert isinstance(body["warnings"], list)
+    assert isinstance(body["quantizations"], list)
+
+
+def test_servers_lists_local(client):
+    body = client.get("/api/servers").json()
+    assert len(body) >= 1
+    assert body[0]["kind"] == "local"
+    assert body[0]["reachable"] is True
